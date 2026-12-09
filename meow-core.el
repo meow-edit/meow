@@ -147,6 +147,12 @@ there's no chance for meow to call an init function."
   (when (eq theme 'user)
     (meow--prepare-face)))
 
+(defconst meow--emulation-map-alist
+  `((meow-beacon-mode . ,meow-beacon-state-keymap)
+    (meow-normal-mode . ,meow-normal-state-keymap)
+    (meow-motion-mode . ,meow-motion-state-keymap))
+  "An alist added to `emulation-mode-map-alists' when `meow-global-mode' is active.")
+
 (defun meow--global-enable ()
   "Enable meow globally."
   (setq-default meow-normal-mode t)
@@ -164,12 +170,7 @@ there's no chance for meow to call an init function."
   ;; meow-esc-mode fix ESC in TUI
   (meow-esc-mode 1)
   ;; raise Meow keymap priority
-  (add-to-ordered-list 'emulation-mode-map-alists
-                       `((meow-motion-mode . ,meow-motion-state-keymap)))
-  (add-to-ordered-list 'emulation-mode-map-alists
-                       `((meow-normal-mode . ,meow-normal-state-keymap)))
-  (add-to-ordered-list 'emulation-mode-map-alists
-                       `((meow-beacon-mode . ,meow-beacon-state-keymap)))
+  (add-to-ordered-list 'emulation-mode-map-alists 'meow--emulation-map-alist)
   (when meow-use-cursor-position-hack
     (setq redisplay-highlight-region-function #'meow--redisplay-highlight-region-function)
     (setq redisplay-unhighlight-region-function #'meow--redisplay-unhighlight-region-function))
@@ -187,6 +188,8 @@ there's no chance for meow to call an init function."
   (remove-hook 'suspend-resume-hook 'meow--update-cursor)
   (remove-hook 'kill-emacs-hook 'meow--on-exit)
   (remove-hook 'desktop-after-read-hook 'meow--init-buffers)
+  (setq emulation-mode-map-alists
+        (remq 'meow--emulation-map-alist emulation-mode-map-alists))
   (meow--disable-shims)
   (meow--remove-modeline-indicator)
   (when meow-use-cursor-position-hack
