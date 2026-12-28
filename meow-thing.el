@@ -161,14 +161,59 @@ Both inner-fn and bounds-fn returns a cons of (start . end) for that thing.")
       (goto-char pop-next-pos)
       (cons 'pop pop-pos)))))
 
-(defun meow--thing-pair-function (push-token pop-token near)
+(defun meow--thing-literal-bounds (pos)
+  "Return the bounds of the string or comment around POS, nil if there is none."
+  (save-excursion
+    (let ((state (syntax-ppss pos)))
+      ;; POS can be between the two characters that start a comment.
+      (unless (or (nth 8 state) (>= pos (point-max)))
+        (setq state (syntax-ppss (1+ pos))))
+      (when (and (nth 8 state) (< (nth 8 state) pos))
+        (parse-partial-sexp (point) (point-max) nil nil state 'syntax-table)
+        (cons (nth 8 state) (point))))))
+
+(defun meow--thing-leave-comment (back)
+  "Move to the end of the comment around point, to its start if BACK is non-nil.
+
+Return nil if there is none."
+  (when-let* ((literal (meow--thing-literal-bounds (point))))
+    (unless (meow--in-string-p)
+      (goto-char (if back (car literal) (cdr literal))))))
+
+(defun meow--thing-inside-string-p (beg end)
+  "Return whether BEG and END are inside of the same string."
+  (save-excursion
+    (let ((state (syntax-ppss beg)))
+      (and (nth 3 state)
+           (eql (nth 8 state) (nth 8 (syntax-ppss end)))))))
+
+(defun meow--thing-parse-pair-search-code (push-token pop-token back near)
+  "Like `meow--thing-parse-pair-search', but skip strings and comments.
+
+See there for PUSH-TOKEN, POP-TOKEN, BACK and NEAR."
+  (let (found)
+    (meow--thing-leave-comment back)
+    (while (and (setq found (meow--thing-parse-pair-search
+                             push-token pop-token back t))
+                ;; An empty token is never skipped, the search would not move.
+                (/= (point) (cdr found))
+                (or (meow--thing-inside-string-p (min (point) (cdr found))
+                                                 (max (point) (cdr found)))
+                    (meow--thing-leave-comment back))))
+    (when found
+      (cons (car found) (if near (cdr found) (point))))))
+
+(defun meow--thing-pair-bounds (push-token pop-token near search-fn)
+  "Return the bounds of the pair around point, tokens are found by SEARCH-FN.
+
+See `meow--thing-parse-pair-search' for PUSH-TOKEN, POP-TOKEN and NEAR."
   (let* ((found nil)
          (depth  0)
          (beg (save-mark-and-excursion
                 (prog1
                     (let ((case-fold-search nil))
                       (while (and (<= depth 0)
-                                  (setq found (meow--thing-parse-pair-search push-token pop-token t near)))
+                                  (setq found (funcall search-fn push-token pop-token t near)))
                         (let ((push-or-pop (car found)))
                           (if (eq 'push push-or-pop)
                               (cl-incf depth)
@@ -179,7 +224,7 @@ Both inner-fn and bounds-fn returns a cons of (start . end) for that thing.")
          (end (save-mark-and-excursion
                 (let ((case-fold-search nil))
                   (while (and (>= depth 0)
-                              (setq found (meow--thing-parse-pair-search push-token pop-token nil near)))
+                              (setq found (funcall search-fn push-token pop-token nil near)))
                     (let ((push-or-pop (car found)))
                       (if (eq 'push push-or-pop)
                           (cl-incf depth)
@@ -188,6 +233,56 @@ Both inner-fn and bounds-fn returns a cons of (start . end) for that thing.")
     (when (and beg end)
       (cons beg end))))
 
+(defun meow--thing-literal-pair-bounds (push-token pop-token near)
+  "Return the bounds of the pair around point in a string or comment.
+
+Return nil if there is no such pair in it.  See
+`meow--thing-pair-function' for PUSH-TOKEN, POP-TOKEN and NEAR."
+  (when-let* ((literal (or (meow--thing-literal-bounds (point))
+                           ;; Point can be in front of a comment line.
+                           (save-excursion
+                             (let ((beg (point)))
+                               (when (forward-comment 1)
+                                 (cons beg (point))))))))
+    (let ((beg (car literal))
+          (end (cdr literal)))
+      ;; A pair can span several line comments.
+      (unless (meow--in-string-p)
+        (save-excursion
+          (goto-char beg)
+          (forward-comment (- (buffer-size)))
+          (setq beg (point))
+          (goto-char end)
+          (forward-comment (buffer-size))
+          (setq end (point))))
+      (save-restriction
+        (narrow-to-region beg end)
+        (meow--thing-pair-bounds push-token pop-token near
+                                 #'meow--thing-parse-pair-search)))))
+
+(defun meow--thing-skip-literals-p ()
+  "Return whether strings and comments can be told from code in this buffer.
+
+Prose is left out, where a single quote character can look like the
+start of a string, and shell scripts, where strings are often nested."
+  (and (or (derived-mode-p 'prog-mode) (derived-mode-p 'conf-mode))
+       (not (derived-mode-p 'sh-mode))
+       (not (derived-mode-p 'bash-ts-mode))))
+
+(defun meow--thing-pair-function (push-token pop-token near)
+  "Return the bounds of the pair of PUSH-TOKEN and POP-TOKEN around point.
+
+If NEAR is non-nil, the bounds don't include the tokens.
+
+In code, a pair in the string or comment at point is used first, then
+one where tokens in strings and comments are ignored.  All tokens count
+if there is none."
+  (or (when (meow--thing-skip-literals-p)
+        (or (meow--thing-literal-pair-bounds push-token pop-token near)
+            (meow--thing-pair-bounds push-token pop-token near
+                                     #'meow--thing-parse-pair-search-code)))
+      (meow--thing-pair-bounds push-token pop-token near
+                               #'meow--thing-parse-pair-search)))
 
 (defun meow--thing-make-syntax-function (x)
   (lambda () (meow--thing-syntax-function x)))
